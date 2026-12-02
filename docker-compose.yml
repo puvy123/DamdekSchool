@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sala-smart-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: salasmart
+      POSTGRES_PASSWORD: salasmart_password
+      POSTGRES_DB: salasmart
+    ports:
+      - "5432:5432"
+    volumes:
+      - sala_smart_pgdata:/var/lib/postgresql/data
+      - ./backend/src/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+
+volumes:
+  sala_smart_pgdata:
