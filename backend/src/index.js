@@ -44,6 +44,18 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
+// Ensure first-boot seeding finishes before serving data endpoints, while keeping /api/health responsive
+let seedingPromise = null;
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health' || !seedingPromise) return next();
+  try {
+    await seedingPromise;
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
@@ -86,12 +98,18 @@ if (fs.existsSync(frontendDist)) {
 async function start() {
   try {
     await initSchema();
-    // Auto-seed on first run if database is empty
     const cnt = await query('SELECT COUNT(*)::int AS c FROM users');
     if (cnt.rows[0].c === 0) {
-      await seedDatabase({ close: false });
+      seedingPromise = seedDatabase({ close: false })
+        .catch((err) => {
+          console.error('[Seed] Initial seed failed:', err);
+          throw err;
+        })
+        .finally(() => {
+          seedingPromise = null;
+        });
     }
-    app.listen(PORT, () => {
+    app.listen(PORT, '0.0.0.0', () => {
       console.log(`\n========================================`);
       console.log(`  Sala Smart (សាលាឆ្លាត) API running!`);
       console.log(`  URL: http://localhost:${PORT}`);

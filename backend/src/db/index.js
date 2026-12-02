@@ -13,9 +13,21 @@ async function getDb() {
   }
 
   if (process.env.DATABASE_URL) {
+    let connStr = process.env.DATABASE_URL.trim();
+    let useSsl = process.env.PGSSL === 'true';
+    try {
+      const parsed = new URL(connStr);
+      const sslMode = parsed.searchParams.get('sslmode');
+      if (sslMode && sslMode !== 'disable') useSsl = true;
+      parsed.searchParams.delete('channel_binding');
+      parsed.searchParams.delete('sslmode');
+      connStr = parsed.toString();
+    } catch {
+      // Keep original connectionString if not a standard URL
+    }
     pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : false,
+      connectionString: connStr,
+      ssl: useSsl ? { rejectUnauthorized: false } : false,
     });
     // Test connection
     await pool.query('SELECT 1');
