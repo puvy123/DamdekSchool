@@ -1,4 +1,7 @@
-const API_BASE = '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+export const API_BASE = rawApiUrl
+  ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl}/api`)
+  : '/api';
 
 const TOKEN_KEY = 'salasmart_token';
 const EXPIRY_KEY = 'salasmart_last_active';

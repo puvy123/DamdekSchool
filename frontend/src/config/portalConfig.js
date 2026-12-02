@@ -1,3 +1,5 @@
+import { API_BASE } from '../api/client';
+
 /**
  * Configuration for connecting the public school website to the existing Sala Smart dashboard.
  * Replace these values if you deploy the public website on a separate domain from the dashboard.
@@ -6,8 +8,8 @@ export const PORTAL_CONFIG = {
   // Base URL of the existing dashboard (leave '' when served from the same origin, or e.g. 'https://portal.damdek.edu.kh')
   DASHBOARD_URL: '',
 
-  // Login API endpoint (leave '/api/auth/login' for the built-in backend, or 'none' if no login API exists yet)
-  LOGIN_API_URL: '/api/auth/login',
+  // Login API endpoint (uses VITE_API_URL when deployed separately from the backend, or 'none' if no login API exists)
+  LOGIN_API_URL: `${API_BASE}/auth/login`,
 
   // School identity
   khmerName: 'វិទ្យាល័យដំដែក', // Always shown in Khmer

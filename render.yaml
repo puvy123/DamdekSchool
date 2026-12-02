@@ -1,0 +1,25 @@
+# Render Blueprint for DamDek High School (Sala Smart)
+# Pairs one free Node.js web service (frontend + backend) with an external free Neon PostgreSQL database.
+# Note: Free web services sleep after 15 minutes of inactivity (~60s wake-up) and have an ephemeral local disk.
+
+services:
+  - type: web
+    name: damdek-school
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm run install:all && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PGSSL
+        value: "true"
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false # Paste your Neon PostgreSQL connection string in the Render dashboard
