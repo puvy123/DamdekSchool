@@ -63,11 +63,14 @@ export default function Pagination({
   pageSize,
   onPageChange,
   onPageSizeChange,
-  pageSizeOptions = [10, 15, 25, 50, 100],
+  pageSizeOptions = [10, 15, 20, 25, 50, 100],
   className = '',
 }) {
   const { lang, num } = useI18n();
-  const minThreshold = pageSizeOptions[0] || 10;
+  const options = pageSizeOptions.includes(pageSize)
+    ? pageSizeOptions
+    : [...pageSizeOptions, pageSize].sort((a, b) => a - b);
+  const minThreshold = options[0] || 10;
 
   if (!totalItems || totalItems <= minThreshold) return null;
 
@@ -96,7 +99,7 @@ export default function Pagination({
               aria-label={lang === 'km' ? 'ចំនួនជួរក្នុង១ទំព័រ' : 'Rows per page'}
               className="min-h-[38px] px-2.5 py-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[#0F172A] dark:text-slate-100 font-semibold text-xs"
             >
-              {pageSizeOptions.map((opt) => (
+              {options.map((opt) => (
                 <option key={opt} value={opt}>
                   {num(opt)}
                 </option>
