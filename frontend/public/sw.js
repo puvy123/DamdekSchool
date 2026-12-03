@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sala-smart-v1';
+const CACHE_NAME = 'sala-smart-v2';
 const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

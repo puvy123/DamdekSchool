@@ -1,7 +1,41 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
-import { CheckCircle2, AlertTriangle, XCircle, Info, X } from 'lucide-react';
+import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { CheckCircle2, AlertTriangle, XCircle, Info, X, Loader2 } from 'lucide-react';
+import { subscribeApiActivity } from '../api/client';
+import { useI18n } from '../i18n';
 
 const ToastContext = createContext(null);
+
+export function GlobalProcessIndicator() {
+  const { lang } = useI18n();
+  const [activity, setActivity] = useState({ pending: 0, mutating: 0 });
+
+  useEffect(() => subscribeApiActivity(setActivity), []);
+
+  if (activity.pending <= 0 && activity.mutating <= 0) return null;
+
+  return (
+    <>
+      {activity.pending > 0 && (
+        <div
+          aria-hidden="true"
+          className="fixed top-0 inset-x-0 h-[3px] z-[120] overflow-hidden bg-[#1E3A8A]/15 pointer-events-none no-print"
+        >
+          <div className="h-full w-1/3 bg-gradient-to-r from-[#1E3A8A] via-[#D4A017] to-[#2563EB] animate-progress-slide" />
+        </div>
+      )}
+      {activity.mutating > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-4 sm:right-6 z-[110] inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#0B1F66] text-white shadow-xl border border-[#D4A017]/60 text-sm font-bold pointer-events-none no-print"
+        >
+          <Loader2 className="w-4 h-4 animate-spin text-[#F59E0B] shrink-0" />
+          <span>{lang === 'km' ? 'កំពុងដំណើរការ...' : 'Processing...'}</span>
+        </div>
+      )}
+    </>
+  );
+}
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
@@ -33,6 +67,7 @@ export function ToastProvider({ children }) {
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
+      <GlobalProcessIndicator />
       <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] no-print">
         {toasts.map((t) => (
           <div
@@ -131,7 +166,7 @@ export function EmptyState({ icon, title, description, actionLabel, onAction }) 
   );
 }
 
-export function ConfirmModal({ open, title, message, confirmLabel, cancelLabel, danger = false, onConfirm, onCancel }) {
+export function ConfirmModal({ open, title, message, confirmLabel, cancelLabel, danger = false, loading = false, onConfirm, onCancel }) {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -139,11 +174,12 @@ export function ConfirmModal({ open, title, message, confirmLabel, cancelLabel, 
         <h3 className="text-xl font-bold text-[#0F172A] dark:text-white">{title}</h3>
         <p className="text-slate-600 dark:text-slate-300">{message}</p>
         <div className="flex flex-col sm:flex-row justify-end gap-3 pt-2">
-          <button onClick={onCancel} className="btn-secondary">
+          <button onClick={onCancel} disabled={loading} className="btn-secondary">
             {cancelLabel || 'Cancel'}
           </button>
-          <button onClick={onConfirm} className={danger ? 'btn-danger' : 'btn-primary'}>
-            {confirmLabel || 'Confirm'}
+          <button onClick={onConfirm} disabled={loading} className={danger ? 'btn-danger' : 'btn-primary'}>
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{confirmLabel || 'Confirm'}</span>
           </button>
         </div>
       </div>

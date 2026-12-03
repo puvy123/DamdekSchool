@@ -8,6 +8,57 @@ import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { PageSkeleton, Badge, EmptyState, StatCard, useToast } from '../components/UI';
+import Pagination, { usePagination } from '../components/Pagination';
+
+function ReportTable({ columns, rows, title, exportName, exportCsvLabel, noDataLabel }) {
+  const pg = usePagination(rows, 15);
+  return (
+    <div className="card overflow-hidden">
+      {(title || exportName) && (
+        <div className="p-4 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800">
+          <h3 className="font-bold text-lg">{title}</h3>
+          {exportName && rows.length > 0 && (
+            <button onClick={() => exportCsv(exportName, columns, rows)} className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs no-print">
+              <Download className="w-4 h-4" />
+              <span>{exportCsvLabel}</span>
+            </button>
+          )}
+        </div>
+      )}
+      <div className="overflow-x-auto">
+        <table className="w-full text-left border-collapse text-sm">
+          <thead>
+            <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+              {columns.map((c) => (
+                <th key={c.key} className={`p-3 font-bold whitespace-nowrap ${c.center ? 'text-center' : ''}`}>{c.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+            {pg.pageItems.map((r, i) => (
+              <tr key={r.student_id ?? r.class_id ?? r.subject_id ?? r.dept_code ?? (pg.startIndex + i)} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                {columns.map((c) => (
+                  <td key={c.key} className={`p-3 ${c.center ? 'text-center' : ''}`}>{c.render ? c.render(r, pg.startIndex + i) : r[c.key]}</td>
+                ))}
+              </tr>
+            ))}
+            {!rows.length && (
+              <tr><td colSpan={columns.length} className="p-6 text-center text-slate-500">{noDataLabel}</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <Pagination
+        page={pg.page}
+        totalPages={pg.totalPages}
+        totalItems={pg.totalItems}
+        pageSize={pg.pageSize}
+        onPageChange={pg.setPage}
+        onPageSizeChange={pg.setPageSize}
+      />
+    </div>
+  );
+}
 
 const REPORTS = [
   { id: 'student', icon: User, en: 'Individual Student Report', kh: 'របាយការណ៍សិក្សាបុគ្គល' },
@@ -152,44 +203,7 @@ export default function ReportsPage() {
 
   const Pct = ({ v }) => (v === null || v === undefined ? <span className="text-slate-400">-</span> : <strong>{num(v)}</strong>);
 
-  const Table = ({ columns, rows, title, exportName }) => (
-    <div className="card overflow-hidden">
-      {(title || exportName) && (
-        <div className="p-4 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800">
-          <h3 className="font-bold text-lg">{title}</h3>
-          {exportName && rows.length > 0 && (
-            <button onClick={() => exportCsv(exportName, columns, rows)} className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs no-print">
-              <Download className="w-4 h-4" />
-              <span>{t('exportCsv')}</span>
-            </button>
-          )}
-        </div>
-      )}
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-sm">
-          <thead>
-            <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
-              {columns.map((c) => (
-                <th key={c.key} className={`p-3 font-bold whitespace-nowrap ${c.center ? 'text-center' : ''}`}>{c.label}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {rows.map((r, i) => (
-              <tr key={r.student_id ?? r.class_id ?? r.subject_id ?? r.dept_code ?? i} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                {columns.map((c) => (
-                  <td key={c.key} className={`p-3 ${c.center ? 'text-center' : ''}`}>{c.render ? c.render(r, i) : r[c.key]}</td>
-                ))}
-              </tr>
-            ))}
-            {!rows.length && (
-              <tr><td colSpan={columns.length} className="p-6 text-center text-slate-500">{t('noData')}</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
+  const Table = (props) => <ReportTable {...props} exportCsvLabel={t('exportCsv')} noDataLabel={t('noData')} />;
 
   const studentCol = (extra = {}) => ({
     key: 'student', label: L('Student', 'សិស្ស'), csvLabel: 'Student',
@@ -329,7 +343,7 @@ export default function ReportsPage() {
           { key: 'total', label: t('total'), center: true, render: (r) => num(r.total), text: (r) => r.total },
           avgCol(), rankCol('rank', L('Class Rank', 'ចំណាត់ថ្នាក់ក្នុងថ្នាក់')), mentionCol,
         ]}
-        rows={d.students.filter((s) => s.average !== null).slice(0, 60)}
+        rows={d.students.filter((s) => s.average !== null)}
       />
     </div>
   );
@@ -358,7 +372,7 @@ export default function ReportsPage() {
           rankCol('class_rank', L('Class Rank', 'ចំណាត់ថ្នាក់')), mentionCol,
           { key: 'passed', label: L('Result', 'លទ្ធផល'), center: true, render: (r) => <Badge tone={r.passed ? 'success' : 'danger'}>{r.passed ? t('passed') : t('failed')}</Badge>, text: (r) => (r.passed ? 'Pass' : 'Fail') },
         ]}
-        rows={d.students.slice(0, 80)}
+        rows={d.students}
       />
     </div>
   );
@@ -431,7 +445,7 @@ export default function ReportsPage() {
           { key: 'late', label: t('late'), center: true, render: (r) => num(r.late) },
           { key: 'permission', label: t('permission'), center: true, render: (r) => num(r.permission) },
         ]}
-        rows={d.students.slice(0, 80)}
+        rows={d.students}
       />
     </div>
   );

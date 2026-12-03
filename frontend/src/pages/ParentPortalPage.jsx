@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  HeartHandshake, CheckCircle2, Award, Calendar, MessageSquare, Send, Megaphone, User,
+  HeartHandshake, CheckCircle2, Award, Calendar, MessageSquare, Send, Megaphone, User, Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -258,7 +258,7 @@ export default function ParentPortalPage() {
             required
           />
           <button type="submit" disabled={sending} className="btn-primary w-full">
-            <Send className="w-5 h-5" />
+            {sending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />}
             <span>{sending ? t('loading') : t('sendMessage')}</span>
           </button>
         </form>

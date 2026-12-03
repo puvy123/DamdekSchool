@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Megaphone, Plus, Calendar, Send, Trash2 } from 'lucide-react';
+import { Megaphone, Plus, Calendar, Send, Trash2, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
@@ -15,6 +15,8 @@ export default function AnnouncementsPage() {
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
   const [form, setForm] = useState({
     title_kh: '', title_en: '', content_kh: '', content_en: '',
     category: 'general', event_date: '', push_telegram: true,
@@ -38,6 +40,7 @@ export default function AnnouncementsPage() {
 
   const handleCreate = async (e) => {
     e.preventDefault();
+    setSaving(true);
     try {
       await api.post('/announcements', form);
       showToast(
@@ -51,15 +54,20 @@ export default function AnnouncementsPage() {
       loadItems();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleDelete = async (id) => {
+    setDeletingId(id);
     try {
       await api.del(`/announcements/${id}`);
       loadItems();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -119,8 +127,8 @@ export default function AnnouncementsPage() {
                 )}
               </div>
               {user?.role === 'admin' && (
-                <button onClick={() => handleDelete(a.id)} className="text-slate-400 hover:text-[#DC2626] p-1">
-                  <Trash2 className="w-4 h-4" />
+                <button onClick={() => handleDelete(a.id)} disabled={deletingId === a.id} className="text-slate-400 hover:text-[#DC2626] p-1 disabled:opacity-50">
+                  {deletingId === a.id ? <Loader2 className="w-4 h-4 animate-spin text-[#DC2626]" /> : <Trash2 className="w-4 h-4" />}
                 </button>
               )}
             </div>
@@ -152,8 +160,11 @@ export default function AnnouncementsPage() {
               <span className="font-bold text-sm">{t('pushTelegram')}</span>
             </label>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowForm(false)} className="btn-secondary">{t('cancel')}</button>
-              <button type="submit" className="btn-primary">{t('save')}</button>
+              <button type="button" onClick={() => setShowForm(false)} disabled={saving} className="btn-secondary">{t('cancel')}</button>
+              <button type="submit" disabled={saving} className="btn-primary">
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{saving ? t('loading') : t('save')}</span>
+              </button>
             </div>
           </form>
         </div>

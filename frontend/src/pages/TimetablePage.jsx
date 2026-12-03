@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, Sparkles, UserCheck, Sun, Sunset } from 'lucide-react';
+import { Calendar, Sparkles, UserCheck, Sun, Sunset, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
@@ -29,6 +29,7 @@ export default function TimetablePage() {
   const [generating, setGenerating] = useState(false);
   const [subModalSlot, setSubModalSlot] = useState(null);
   const [subTeacherId, setSubTeacherId] = useState('');
+  const [savingSub, setSavingSub] = useState(false);
 
   useEffect(() => {
     api.get('/dashboard/meta').then((m) => {
@@ -86,6 +87,7 @@ export default function TimetablePage() {
   const handleAssignSub = async (e) => {
     e.preventDefault();
     if (!subModalSlot) return;
+    setSavingSub(true);
     try {
       await api.patch(`/timetable/${subModalSlot.id}/substitute`, {
         substitute_teacher_id: subTeacherId ? Number(subTeacherId) : null,
@@ -95,6 +97,8 @@ export default function TimetablePage() {
       loadTimetable();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setSavingSub(false);
     }
   };
 
@@ -109,7 +113,7 @@ export default function TimetablePage() {
         </h1>
         {isAdmin && (
           <button onClick={handleAutoGenerate} disabled={generating} className="btn-accent">
-            <Sparkles className="w-5 h-5" />
+            {generating ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
             <span>{generating ? t('loading') : t('autoGenerate')}</span>
           </button>
         )}
@@ -255,8 +259,11 @@ export default function TimetablePage() {
                 ))}
             </select>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setSubModalSlot(null)} className="btn-secondary">{t('cancel')}</button>
-              <button type="submit" className="btn-primary">{t('save')}</button>
+              <button type="button" onClick={() => setSubModalSlot(null)} disabled={savingSub} className="btn-secondary">{t('cancel')}</button>
+              <button type="submit" disabled={savingSub} className="btn-primary">
+                {savingSub && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{savingSub ? t('loading') : t('save')}</span>
+              </button>
             </div>
           </form>
         </div>

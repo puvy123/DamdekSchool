@@ -79,7 +79,7 @@ export default function StudentExamPage() {
 
     setSaveState('saving');
     try {
-      await api.post(`/exams/attempts/${session.attempt.id}/answer`, { answers: list });
+      await api.post(`/exams/attempts/${session.attempt.id}/answer`, { answers: list }, { silent: true });
       setSaveState('saved');
     } catch {
       setSaveState('offline');

@@ -1,12 +1,14 @@
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  Users, Plus, Upload, Download, Printer, Search, FileText, Trash2, Edit2, X, Award,
+  Users, Plus, Upload, Download, Printer, Search, FileText, Trash2, Edit2, X, Award, Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { PageSkeleton, Badge, ConfirmModal, EmptyState, useToast } from '../components/UI';
+import FileImportModal from '../components/FileImportModal';
+import Pagination, { usePagination } from '../components/Pagination';
 
 export default function StudentsPage() {
   const { user } = useAuth();
@@ -14,7 +16,6 @@ export default function StudentsPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const excelInputRef = useRef(null);
   const docInputRef = useRef(null);
 
   const [students, setStudents] = useState([]);
@@ -26,7 +27,12 @@ export default function StudentsPage() {
   const [classFilter, setClassFilter] = useState('');
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const studentsPg = usePagination(students, 15);
   const [docType, setDocType] = useState('birth_certificate');
   const [form, setForm] = useState({
     student_code: '', name_kh: '', name_en: '', gender: 'M', dob: '2011-01-01',
@@ -79,6 +85,7 @@ export default function StudentsPage() {
 
   const handleSaveStudent = async (e) => {
     e.preventDefault();
+    setSaving(true);
     try {
       if (form.id) {
         await api.put(`/students/${form.id}`, form);
@@ -91,28 +98,26 @@ export default function StudentsPage() {
       loadData();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleImportExcel = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const previewImportStudents = async (file) => {
     const fd = new FormData();
     fd.append('file', file);
-    try {
-      const res = await api.upload('/students/import', fd);
-      showToast(
-        lang === 'km'
-          ? `បាននាំចូលសិស្ស ${num(res.imported)}/${num(res.total)} នាក់!`
-          : `Imported ${res.imported}/${res.total} students!`,
-        'success'
-      );
-      loadData();
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      e.target.value = '';
-    }
+    return api.upload('/students/import-preview', fd);
+  };
+
+  const confirmImportStudents = async (preview) => {
+    const res = await api.post('/students/import-commit', { rows: preview.rows });
+    showToast(
+      lang === 'km'
+        ? `បាននាំចូលសិស្ស ${num(res.imported)}/${num(res.total)} នាក់!`
+        : `Imported ${res.imported}/${res.total} students!`,
+      'success'
+    );
+    loadData();
   };
 
   const handleUploadDoc = async (e) => {
@@ -121,6 +126,7 @@ export default function StudentsPage() {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('doc_type', docType);
+    setUploadingDoc(true);
     try {
       const res = await api.upload(`/students/${selectedStudent.id}/documents`, fd);
       setSelectedStudent(res.student);
@@ -129,12 +135,14 @@ export default function StudentsPage() {
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
+      setUploadingDoc(false);
       e.target.value = '';
     }
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
+    setDeleting(true);
     try {
       await api.del(`/students/${deleteTarget.id}`);
       showToast(lang === 'km' ? 'បានលុបទិន្នន័យសិស្ស' : 'Student deleted', 'success');
@@ -142,6 +150,8 @@ export default function StudentsPage() {
       loadData();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -190,11 +200,10 @@ export default function StudentsPage() {
                 <Plus className="w-5 h-5" />
                 <span>{t('addStudent')}</span>
               </button>
-              <button onClick={() => excelInputRef.current?.click()} className="btn-secondary">
+              <button onClick={() => setShowImport(true)} className="btn-secondary">
                 <Upload className="w-5 h-5 text-[#1E3A8A]" />
-                <span>{t('importExcel')}</span>
+                <span>{t('importFile')}</span>
               </button>
-              <input ref={excelInputRef} type="file" accept=".xlsx,.xls,.csv" hidden onChange={handleImportExcel} />
             </>
           )}
           <button
@@ -273,20 +282,21 @@ export default function StudentsPage() {
           onAction={isAdmin ? openAdd : undefined}
         />
       ) : (
-        <div className="card overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-sm">
-                <th className="p-3.5 font-bold">{t('studentCode')}</th>
-                <th className="p-3.5 font-bold">{t('khmerName')} / {t('englishName')}</th>
-                <th className="p-3.5 font-bold">{t('classLabel')}</th>
-                <th className="p-3.5 font-bold hidden md:table-cell">{t('department')}</th>
-                <th className="p-3.5 font-bold hidden lg:table-cell">{t('parentInfo')}</th>
-                <th className="p-3.5 font-bold text-right no-print">{lang === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {students.map((st) => (
+        <div className="card overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 text-sm">
+                  <th className="p-3.5 font-bold">{t('studentCode')}</th>
+                  <th className="p-3.5 font-bold">{t('khmerName')} / {t('englishName')}</th>
+                  <th className="p-3.5 font-bold">{t('classLabel')}</th>
+                  <th className="p-3.5 font-bold hidden md:table-cell">{t('department')}</th>
+                  <th className="p-3.5 font-bold hidden lg:table-cell">{t('parentInfo')}</th>
+                  <th className="p-3.5 font-bold text-right no-print">{lang === 'km' ? 'សកម្មភាព' : 'Actions'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {studentsPg.pageItems.map((st) => (
                 <tr key={st.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                   <td className="p-3.5 font-mono text-sm font-bold text-[#1E3A8A] dark:text-blue-400">
                     {st.student_code}
@@ -358,8 +368,17 @@ export default function StudentsPage() {
                   </td>
                 </tr>
               ))}
-            </tbody>
-          </table>
+              </tbody>
+            </table>
+          </div>
+          <Pagination
+            page={studentsPg.page}
+            totalPages={studentsPg.totalPages}
+            totalItems={studentsPg.totalItems}
+            pageSize={studentsPg.pageSize}
+            onPageChange={studentsPg.setPage}
+            onPageSizeChange={studentsPg.setPageSize}
+          />
         </div>
       )}
 
@@ -402,9 +421,9 @@ export default function StudentsPage() {
                   <option value="previous_record">{lang === 'km' ? 'សៀវភៅតាមដានសាលាចាស់' : 'Previous School Record'}</option>
                   <option value="photo">{lang === 'km' ? 'រូបថតសិស្ស' : 'Student Photo'}</option>
                 </select>
-                <button onClick={() => docInputRef.current?.click()} className="btn-primary shrink-0">
-                  <Upload className="w-4 h-4" />
-                  <span>{t('uploadDoc')}</span>
+                <button type="button" onClick={() => docInputRef.current?.click()} disabled={uploadingDoc} className="btn-primary shrink-0">
+                  {uploadingDoc ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  <span>{uploadingDoc ? t('loading') : t('uploadDoc')}</span>
                 </button>
                 <input ref={docInputRef} type="file" hidden onChange={handleUploadDoc} />
               </div>
@@ -489,16 +508,57 @@ export default function StudentsPage() {
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowForm(false)} className="btn-secondary">{t('cancel')}</button>
-              <button type="submit" className="btn-primary">{t('save')}</button>
+              <button type="button" onClick={() => setShowForm(false)} disabled={saving} className="btn-secondary">{t('cancel')}</button>
+              <button type="submit" disabled={saving} className="btn-primary">
+                {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{saving ? t('loading') : t('save')}</span>
+              </button>
             </div>
           </form>
         </div>
       )}
 
+      <FileImportModal
+        open={showImport}
+        onClose={() => setShowImport(false)}
+        title={lang === 'km' ? 'នាំចូលទិន្នន័យសិស្ស (Excel / CSV)' : 'Import Students (Excel / CSV)'}
+        subtitle={
+          lang === 'km'
+            ? 'ផ្ទុកឡើងបញ្ជីសិស្ស (.xlsx, .xls, .csv) — ថ្នាក់ទី៧-៩ (ទូទៅ) និងថ្នាក់ទី១០-១២ (វិទ្យាសាស្ត្រ A-C / សង្គម D-E)។'
+            : 'Upload student list (.xlsx, .xls, .csv) — class_name (7A–12E) sets Grade and Department automatically.'
+        }
+        onDownloadTemplate={() => api.download('/students/template/excel', 'students-import-template.xlsx')}
+        onPreviewFile={previewImportStudents}
+        onConfirm={confirmImportStudents}
+        columns={[
+          { key: 'student_code', label: t('studentCode') },
+          {
+            key: 'name',
+            label: t('khmerName'),
+            render: (r) => (
+              <div>
+                <div className="font-bold">{r.name_kh}</div>
+                <div className="text-xs text-slate-500">{r.name_en} • {r.gender}</div>
+              </div>
+            ),
+          },
+          {
+            key: 'class_name',
+            label: t('classLabel'),
+            render: (r) => (
+              <div className="flex items-center gap-1.5">
+                <Badge tone="primary">{r.class_name || '-'}</Badge>
+                <span className="text-xs text-slate-500">{r.track_code}</span>
+              </div>
+            ),
+          },
+        ]}
+      />
+
       <ConfirmModal
         open={Boolean(deleteTarget)}
         danger
+        loading={deleting}
         title={t('delete')}
         message={
           lang === 'km'

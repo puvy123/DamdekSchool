@@ -4,8 +4,155 @@ const { authenticate, authorize } = require('../middleware/auth');
 const { withScope, forbidden, WRITERS, buildScope } = require('../services/access');
 const { currentAcademicYear, calendarFor } = require('../services/calendar');
 const { loadAcademicData, classTable, mention, round2 } = require('../services/academics');
+const {
+  createSpreadsheetUpload,
+  normalizeHeader,
+  pickField,
+  readSpreadsheetRows,
+  sendWorkbook,
+} = require('../services/spreadsheet');
 
 const router = express.Router();
+const memoryUpload = createSpreadsheetUpload();
+
+const NON_SUBJECT_HEADERS = new Set([
+  'studentcode', 'code', 'namekh', 'khmername', 'nameen', 'englishname',
+  'gender', 'total', 'average', 'averagepct', 'averagemoeys', 'rank', 'mention', 'grade',
+]);
+
+async function loadClassSheetData({ classId, periodType, monthNumber, subjectId = null, year, userRole, scope }) {
+  const clsRes = await query(
+    `SELECT c.*, tr.code AS dept_code, tr.name_kh AS dept_kh, tr.name_en AS dept_en,
+            tc.name_kh AS homeroom_kh, tc.name_en AS homeroom_en
+     FROM classes c
+     JOIN tracks tr ON tr.id = c.track_id
+     LEFT JOIN teachers tc ON tc.id = c.homeroom_teacher_id
+     WHERE c.id = $1`,
+    [classId]
+  );
+  if (!clsRes.rows.length) return null;
+  const cls = clsRes.rows[0];
+
+  const [studentsRes, allSubjectsRes, scoresRes, assignRes] = await Promise.all([
+    query(
+      `SELECT id, student_code, name_kh, name_en, gender, grade_level
+       FROM students WHERE class_id = $1 AND status = 'active'
+       ORDER BY student_code ASC`,
+      [classId]
+    ),
+    query('SELECT * FROM subjects ORDER BY sort_order ASC, id ASC'),
+    query(
+      `SELECT * FROM scores
+       WHERE class_id = $1 AND academic_year = $2 AND period_type = $3 AND month_number = $4`,
+      [classId, year, periodType, monthNumber]
+    ),
+    query(
+      `SELECT ta.subject_id, t.id AS teacher_id, t.name_kh, t.name_en
+       FROM teaching_assignments ta JOIN teachers t ON t.id = ta.teacher_id
+       WHERE ta.class_id = $1 AND ta.academic_year = $2`,
+      [classId, year]
+    ),
+  ]);
+
+  const teacherBySub = new Map(assignRes.rows.map((a) => [a.subject_id, a]));
+  let deptSubjects = allSubjectsRes.rows.filter((s) => (s.offered_departments || []).includes(cls.dept_code));
+  if (subjectId) {
+    deptSubjects = deptSubjects.filter((s) => s.id === subjectId);
+  }
+
+  let visibleSubjects = deptSubjects;
+  if (['teacher', 'department_head'].includes(userRole) && !scope.fullAccess(classId)) {
+    visibleSubjects = deptSubjects.filter((s) => scope.canViewSubject(classId, s.id));
+  }
+
+  const editableSubjectIds = deptSubjects
+    .filter((s) => scope.canEditScore(classId, s.id))
+    .map((s) => s.id);
+
+  const scoreLookup = new Map();
+  scoresRes.rows.forEach((row) => scoreLookup.set(`${row.student_id}-${row.subject_id}`, row));
+
+  const rows = studentsRes.rows.map((st) => {
+    let total = 0;
+    let count = 0;
+    const subjectScores = {};
+
+    visibleSubjects.forEach((sub) => {
+      const row = scoreLookup.get(`${st.id}-${sub.id}`);
+      const val = row ? Number(row.score) : null;
+      subjectScores[sub.id] = val;
+      if (val !== null) {
+        total += val;
+        count += 1;
+      }
+    });
+
+    const avgPct = count > 0 ? round2(total / count) : 0;
+    return {
+      ...st,
+      subject_scores: subjectScores,
+      total_score: round2(total),
+      subject_count: count,
+      average_pct: avgPct,
+      average_moeys: round2(avgPct / 2),
+      mention: mention(avgPct) || { grade: '-', kh: '-', en: '-' },
+    };
+  });
+
+  const ranked = [...rows].sort((a, b) => b.average_pct - a.average_pct);
+  ranked.forEach((r, idx) => {
+    r.rank = idx > 0 && r.average_pct === ranked[idx - 1].average_pct ? ranked[idx - 1].rank : idx + 1;
+  });
+
+  return {
+    cls,
+    students: studentsRes.rows,
+    deptSubjects,
+    subjects: visibleSubjects.map((s) => ({
+      ...s,
+      teacher_kh: teacherBySub.get(s.id)?.name_kh || '',
+      teacher_en: teacherBySub.get(s.id)?.name_en || '',
+      can_edit: editableSubjectIds.includes(s.id),
+    })),
+    editableSubjectIds,
+    scoreLookup,
+    rows,
+  };
+}
+
+async function saveGradeEntries(tx, { classId, academicYear, periodType, monthNumber, entries, userId, maxMap }) {
+  let saved = 0;
+  for (const e of entries) {
+    if (e.score === '' || e.score === null || e.score === undefined) continue;
+    const subId = Number(e.subject_id);
+    const stId = Number(e.student_id);
+    if (!subId || !stId) continue;
+    const numScore = Number(e.score);
+    if (!Number.isFinite(numScore)) continue;
+    const maxScore = maxMap.get(subId) || 100;
+    const clamped = Math.min(maxScore, Math.max(0, numScore));
+    await tx.query(
+      `INSERT INTO scores (student_id, subject_id, class_id, academic_year, period_type, month_number, score, max_score, entered_by, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+       ON CONFLICT (student_id, subject_id, academic_year, period_type, month_number)
+       DO UPDATE SET score = EXCLUDED.score, entered_by = EXCLUDED.entered_by, updated_at = NOW()`,
+      [stId, subId, classId, academicYear, periodType, Number(monthNumber), clamped, maxScore, userId]
+    );
+    saved++;
+  }
+  return saved;
+}
+
+function buildSubjectLookup(subjects) {
+  const map = new Map();
+  for (const s of subjects) {
+    [s.code, s.name_en, s.name_kh].forEach((label) => {
+      const norm = normalizeHeader(label);
+      if (norm) map.set(norm, s);
+    });
+  }
+  return map;
+}
 
 // GET /api/grades/sheet?class_id=&period_type=monthly&month_number=1&subject_id=
 // Supports all 10 months (1=November..10=August), semester1 exam, semester2 exam, bacii_prep.
@@ -26,111 +173,305 @@ router.get('/sheet', authenticate, withScope, async (req, res) => {
       return forbidden(res);
     }
 
-    const clsRes = await query(
-      `SELECT c.*, tr.code AS dept_code, tr.name_kh AS dept_kh, tr.name_en AS dept_en,
-              tc.name_kh AS homeroom_kh, tc.name_en AS homeroom_en
-       FROM classes c
-       JOIN tracks tr ON tr.id = c.track_id
-       LEFT JOIN teachers tc ON tc.id = c.homeroom_teacher_id
-       WHERE c.id = $1`,
-      [classId]
-    );
-    if (!clsRes.rows.length) return res.status(404).json({ error: 'Class not found' });
-    const cls = clsRes.rows[0];
-
-    const [studentsRes, allSubjectsRes, scoresRes, assignRes] = await Promise.all([
-      query(
-        `SELECT id, student_code, name_kh, name_en, gender, grade_level
-         FROM students WHERE class_id = $1 AND status = 'active'
-         ORDER BY student_code ASC`,
-        [classId]
-      ),
-      query('SELECT * FROM subjects ORDER BY sort_order ASC, id ASC'),
-      query(
-        `SELECT * FROM scores
-         WHERE class_id = $1 AND academic_year = $2 AND period_type = $3 AND month_number = $4`,
-        [classId, year, periodType, monthNumber]
-      ),
-      query(
-        `SELECT ta.subject_id, t.id AS teacher_id, t.name_kh, t.name_en
-         FROM teaching_assignments ta JOIN teachers t ON t.id = ta.teacher_id
-         WHERE ta.class_id = $1 AND ta.academic_year = $2`,
-        [classId, year]
-      ),
-    ]);
-
-    const teacherBySub = new Map(assignRes.rows.map((a) => [a.subject_id, a]));
-
-    // Offered subjects for this class's department (Grades 7-9 General, 10-12 Science, 10-12 Social)
-    let subjects = allSubjectsRes.rows.filter((s) => (s.offered_departments || []).includes(cls.dept_code));
-    if (subjectId) {
-      subjects = subjects.filter((s) => s.id === subjectId);
-    }
-    // Subject teachers who are NOT homeroom/dept-head/admin only view their assigned subjects for cross-classes
-    if (['teacher', 'department_head'].includes(req.user.role) && !sc.fullAccess(classId)) {
-      subjects = subjects.filter((s) => sc.canViewSubject(classId, s.id));
-    }
-
-    const editableSubjectIds = subjects
-      .filter((s) => sc.canEditScore(classId, s.id))
-      .map((s) => s.id);
-
-    const scoreLookup = new Map();
-    scoresRes.rows.forEach((row) => scoreLookup.set(`${row.student_id}-${row.subject_id}`, row));
-
-    const rows = studentsRes.rows.map((st) => {
-      let total = 0;
-      let count = 0;
-      const subjectScores = {};
-
-      subjects.forEach((sub) => {
-        const row = scoreLookup.get(`${st.id}-${sub.id}`);
-        const val = row ? Number(row.score) : null;
-        subjectScores[sub.id] = val;
-        if (val !== null) {
-          total += val;
-          count += 1;
-        }
-      });
-
-      const avgPct = count > 0 ? round2(total / count) : 0;
-      return {
-        ...st,
-        subject_scores: subjectScores,
-        total_score: round2(total),
-        subject_count: count,
-        average_pct: avgPct,
-        average_moeys: round2(avgPct / 2),
-        mention: mention(avgPct) || { grade: '-', kh: '-', en: '-' },
-      };
+    const sheetData = await loadClassSheetData({
+      classId,
+      periodType,
+      monthNumber,
+      subjectId,
+      year,
+      userRole: req.user.role,
+      scope: sc,
     });
-
-    // Competition ranking
-    const ranked = [...rows].sort((a, b) => b.average_pct - a.average_pct);
-    ranked.forEach((r, idx) => {
-      r.rank = idx > 0 && r.average_pct === ranked[idx - 1].average_pct ? ranked[idx - 1].rank : idx + 1;
-    });
+    if (!sheetData) return res.status(404).json({ error: 'Class not found' });
 
     res.json({
       academic_year: year,
-      class_info: cls,
+      class_info: sheetData.cls,
       class_id: classId,
       period_type: periodType,
       month_number: monthNumber,
       is_homeroom_view: sc.home.has(classId),
-      read_only: sc.readOnly || editableSubjectIds.length === 0,
-      editable_subject_ids: editableSubjectIds,
-      subjects: subjects.map((s) => ({
-        ...s,
-        teacher_kh: teacherBySub.get(s.id)?.name_kh || '',
-        teacher_en: teacherBySub.get(s.id)?.name_en || '',
-        can_edit: editableSubjectIds.includes(s.id),
-      })),
-      rows,
+      read_only: sc.readOnly || sheetData.editableSubjectIds.length === 0,
+      editable_subject_ids: sheetData.editableSubjectIds,
+      subjects: sheetData.subjects,
+      rows: sheetData.rows,
     });
   } catch (err) {
     console.error('[Grades] sheet error:', err);
     res.status(500).json({ error: 'Failed to load grades sheet' });
+  }
+});
+
+// GET /api/grades/template/excel — downloadable pre-filled score import template for a class + period
+router.get('/template/excel', authenticate, withScope, async (req, res) => {
+  try {
+    const classId = Number(req.query.class_id);
+    const periodType = req.query.period_type || 'monthly';
+    const monthNumber = Number(req.query.month_number || (periodType === 'monthly' ? 1 : periodType === 'bacii_prep' ? 1 : 0));
+    const year = req.query.academic_year || currentAcademicYear();
+
+    if (!classId) return res.status(400).json({ error: 'class_id is required' });
+    if (!req.scope.anyAccess(classId)) return forbidden(res);
+
+    const sheetData = await loadClassSheetData({
+      classId,
+      periodType,
+      monthNumber,
+      year,
+      userRole: req.user.role,
+      scope: req.scope,
+    });
+    if (!sheetData) return res.status(404).json({ error: 'Class not found' });
+
+    const editable = sheetData.subjects.filter((s) => s.can_edit);
+    const cols = editable.length ? editable : sheetData.subjects;
+
+    const templateRows = sheetData.students.map((st) => {
+      const row = {
+        student_code: st.student_code,
+        name_kh: st.name_kh,
+        name_en: st.name_en,
+      };
+      cols.forEach((sub) => {
+        const existing = sheetData.scoreLookup.get(`${st.id}-${sub.id}`);
+        row[sub.code] = existing ? Number(existing.score) : '';
+      });
+      return row;
+    });
+
+    const instructions = cols.map((sub) => ({
+      subject_code: sub.code,
+      subject_kh: sub.name_kh,
+      subject_en: sub.name_en,
+      max_score: Number(sub.max_score || 100),
+      class_name: sheetData.cls.name,
+      period_type: periodType,
+      month_number: monthNumber,
+    }));
+
+    const suffix = periodType === 'monthly' ? `m${monthNumber}` : periodType;
+    sendWorkbook(res, `scores-template-${sheetData.cls.name}-${suffix}.xlsx`, [
+      { name: 'Scores', rows: templateRows },
+      { name: 'Subjects', rows: instructions },
+    ]);
+  } catch (err) {
+    console.error('[Grades] template error:', err);
+    res.status(500).json({ error: 'Failed to generate score template' });
+  }
+});
+
+// GET /api/grades/export/excel — export full class grade sheet (.xlsx)
+router.get('/export/excel', authenticate, withScope, async (req, res) => {
+  try {
+    const classId = Number(req.query.class_id);
+    const periodType = req.query.period_type || 'monthly';
+    const monthNumber = Number(req.query.month_number || (periodType === 'monthly' ? 1 : periodType === 'bacii_prep' ? 1 : 0));
+    const year = req.query.academic_year || currentAcademicYear();
+
+    if (!classId) return res.status(400).json({ error: 'class_id is required' });
+    if (!req.scope.anyAccess(classId)) return forbidden(res);
+
+    const sheetData = await loadClassSheetData({
+      classId,
+      periodType,
+      monthNumber,
+      year,
+      userRole: req.user.role,
+      scope: req.scope,
+    });
+    if (!sheetData) return res.status(404).json({ error: 'Class not found' });
+
+    const exportRows = sheetData.rows.map((r) => {
+      const row = {
+        'Student Code': r.student_code,
+        'Khmer Name': r.name_kh,
+        'English Name': r.name_en,
+      };
+      sheetData.subjects.forEach((sub) => {
+        row[sub.code] = r.subject_scores[sub.id] ?? '';
+      });
+      row.Total = r.total_score;
+      row.Average = r.average_pct;
+      row.Rank = r.rank;
+      row.Mention = r.mention?.grade || '-';
+      return row;
+    });
+
+    const suffix = periodType === 'monthly' ? `m${monthNumber}` : periodType;
+    sendWorkbook(res, `scores-${sheetData.cls.name}-${suffix}.xlsx`, [{ name: sheetData.cls.name, rows: exportRows }]);
+  } catch (err) {
+    console.error('[Grades] export error:', err);
+    res.status(500).json({ error: 'Failed to export scores' });
+  }
+});
+
+// POST /api/grades/import-preview — parse Excel/CSV (.xlsx, .xls, .csv) scores & validate permissions/ranges
+router.post('/import-preview', authenticate, authorize(...WRITERS), withScope, memoryUpload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please upload an Excel (.xlsx/.xls) or CSV file' });
+    }
+    const classId = Number(req.body.class_id || req.query.class_id);
+    const periodType = req.body.period_type || req.query.period_type || 'monthly';
+    const monthNumber = Number(req.body.month_number ?? (periodType === 'monthly' ? 1 : periodType === 'bacii_prep' ? 1 : 0));
+    const year = req.body.academic_year || currentAcademicYear();
+
+    if (!classId) return res.status(400).json({ error: 'class_id is required' });
+    if (!req.scope.anyAccess(classId)) return forbidden(res);
+
+    const sheetData = await loadClassSheetData({
+      classId,
+      periodType,
+      monthNumber,
+      year,
+      userRole: req.user.role,
+      scope: req.scope,
+    });
+    if (!sheetData) return res.status(404).json({ error: 'Class not found' });
+
+    const rawRows = readSpreadsheetRows(req.file.buffer);
+    const studentByCode = new Map(sheetData.students.map((st) => [st.student_code.toUpperCase(), st]));
+    const studentByName = new Map();
+    sheetData.students.forEach((st) => {
+      if (st.name_en) studentByName.set(st.name_en.trim().toLowerCase(), st);
+      if (st.name_kh) studentByName.set(st.name_kh.trim().toLowerCase(), st);
+    });
+
+    const subjectLookup = buildSubjectLookup(sheetData.deptSubjects);
+    const editableSubs = sheetData.subjects.filter((s) => s.can_edit);
+    const headers = rawRows.length ? Object.keys(rawRows[0]) : [];
+    const hasScoreCol = headers.some((h) => normalizeHeader(h) === 'score');
+
+    const entryMap = new Map();
+    const previewRows = rawRows.map((raw, idx) => {
+      const rowErrors = [];
+      const rowNum = idx + 2;
+      const code = String(pickField(raw, ['student_code', 'Student Code', 'code', 'អត្តលេខ']) || '').trim();
+      const rawName = String(pickField(raw, ['name_kh', 'name_en', 'Khmer Name', 'English Name', 'student_name']) || '').trim();
+
+      const student = (code && studentByCode.get(code.toUpperCase())) ||
+        (rawName && studentByName.get(rawName.toLowerCase())) ||
+        null;
+      if (!student) {
+        rowErrors.push(`Student "${code || rawName || '(blank)'}" not found in class ${sheetData.cls.name}`);
+      }
+
+      const cells = [];
+      const rowEntries = [];
+      const addCell = (sub, rawVal, label) => {
+        if (rawVal === '' || rawVal === null || rawVal === undefined) return;
+        const val = Number(rawVal);
+        if (!sub) {
+          rowErrors.push(`Unknown subject "${label}" for ${sheetData.cls.dept_en}`);
+          cells.push({ subject_code: label, score: rawVal, valid: false, error: 'Unknown subject' });
+          return;
+        }
+        const maxScore = Number(sub.max_score || 100);
+        if (!req.scope.canEditScore(classId, sub.id)) {
+          rowErrors.push(`No permission for ${sub.code}`);
+          cells.push({ subject_code: sub.code, score: rawVal, valid: false, error: 'No permission' });
+          return;
+        }
+        if (!Number.isFinite(val) || val < 0 || val > maxScore) {
+          rowErrors.push(`${sub.code} must be 0–${maxScore}`);
+          cells.push({ subject_code: sub.code, score: rawVal, valid: false, error: `0–${maxScore}` });
+          return;
+        }
+        cells.push({ subject_id: sub.id, subject_code: sub.code, score: val, valid: true });
+        if (student) {
+          rowEntries.push({
+            student_id: student.id,
+            subject_id: sub.id,
+            score: val,
+          });
+        }
+      };
+
+      if (hasScoreCol) {
+        const subHint = String(pickField(raw, ['subject_code', 'subject', 'subject_name', 'មុខវិជ្ជា']) || '').trim();
+        const sub = subHint
+          ? subjectLookup.get(normalizeHeader(subHint))
+          : (editableSubs.length === 1 ? editableSubs[0] : null);
+        const rawVal = pickField(raw, ['score', 'mark', 'ពិន្ទុ']);
+        addCell(sub, rawVal, subHint || 'score');
+      } else {
+        Object.entries(raw).forEach(([col, val]) => {
+          const norm = normalizeHeader(col);
+          if (!norm || NON_SUBJECT_HEADERS.has(norm)) return;
+          const sub = subjectLookup.get(norm);
+          if (!sub && (val === '' || val === null || val === undefined)) return;
+          addCell(sub, val, col);
+        });
+      }
+
+      if (student && cells.length === 0 && rowErrors.length === 0) {
+        rowErrors.push('No score values found in row');
+      }
+
+      const valid = rowErrors.length === 0 && rowEntries.length > 0;
+      if (valid) {
+        rowEntries.forEach((entry) => entryMap.set(`${entry.student_id}-${entry.subject_id}`, entry));
+      }
+
+      return {
+        row_number: rowNum,
+        valid,
+        errors: rowErrors,
+        student_code: student?.student_code || code,
+        student_name: student ? `${student.name_kh} (${student.name_en})` : rawName,
+        cells,
+      };
+    });
+
+    const validCount = previewRows.filter((r) => r.valid).length;
+    const entries = [...entryMap.values()];
+    res.json({
+      total: previewRows.length,
+      valid_count: validCount,
+      error_count: previewRows.length - validCount,
+      entries_count: entries.length,
+      class_name: sheetData.cls.name,
+      rows: previewRows,
+      entries,
+    });
+  } catch (err) {
+    console.error('[Grades] import preview error:', err);
+    res.status(500).json({ error: 'Failed to read scores spreadsheet' });
+  }
+});
+
+// POST /api/grades/import-commit — save validated imported score entries inside a transaction
+router.post('/import-commit', authenticate, authorize(...WRITERS), withScope, async (req, res) => {
+  try {
+    const {
+      class_id,
+      academic_year = currentAcademicYear(),
+      period_type = 'monthly',
+      month_number = 1,
+      entries = [],
+    } = req.body;
+    if (!class_id || !Array.isArray(entries) || entries.length === 0) {
+      return res.status(400).json({ error: 'class_id and valid score entries are required' });
+    }
+
+    const cid = Number(class_id);
+    for (const e of entries) {
+      if (!req.scope.canEditScore(cid, Number(e.subject_id))) {
+        return forbidden(res);
+      }
+    }
+
+    const subjectsRes = await query('SELECT id, max_score FROM subjects');
+    const maxMap = new Map(subjectsRes.rows.map((s) => [s.id, Number(s.max_score || 100)]));
+
+    const saved = await withTransaction((tx) =>
+      saveGradeEntries(tx, { classId: cid, academicYear: academic_year, periodType: period_type, monthNumber: month_number, entries, userId: req.user.id, maxMap })
+    );
+
+    res.json({ ok: true, saved });
+  } catch (err) {
+    console.error('[Grades] import commit error:', err);
+    res.status(500).json({ error: 'Failed to import scores' });
   }
 });
 
@@ -162,22 +503,9 @@ router.post('/save', authenticate, authorize(...WRITERS), withScope, async (req,
     const subjectsRes = await query('SELECT id, max_score FROM subjects');
     const maxMap = new Map(subjectsRes.rows.map((s) => [s.id, Number(s.max_score || 100)]));
 
-    let saved = 0;
-    await withTransaction(async (tx) => {
-      for (const e of entries) {
-        if (e.score === '' || e.score === null || e.score === undefined) continue;
-        const maxScore = maxMap.get(Number(e.subject_id)) || 100;
-        const clamped = Math.min(maxScore, Math.max(0, Number(e.score)));
-        await tx.query(
-          `INSERT INTO scores (student_id, subject_id, class_id, academic_year, period_type, month_number, score, max_score, entered_by, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
-           ON CONFLICT (student_id, subject_id, academic_year, period_type, month_number)
-           DO UPDATE SET score = EXCLUDED.score, entered_by = EXCLUDED.entered_by, updated_at = NOW()`,
-          [Number(e.student_id), Number(e.subject_id), cid, academic_year, period_type, Number(month_number), clamped, maxScore, req.user.id]
-        );
-        saved++;
-      }
-    });
+    const saved = await withTransaction((tx) =>
+      saveGradeEntries(tx, { classId: cid, academicYear: academic_year, periodType: period_type, monthNumber: month_number, entries, userId: req.user.id, maxMap })
+    );
 
     res.json({ ok: true, saved });
   } catch (err) {

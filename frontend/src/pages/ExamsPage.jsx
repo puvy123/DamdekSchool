@@ -2,12 +2,13 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ClipboardList, Plus, Upload, Download, Play, Shuffle, CheckCircle2,
-  AlertTriangle, FileText, Edit3, BookOpen, Lock, Eye, Sparkles,
+  AlertTriangle, FileText, Edit3, BookOpen, Lock, Eye, Sparkles, Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { PageSkeleton, Badge, EmptyState, useToast } from '../components/UI';
+import Pagination, { usePagination } from '../components/Pagination';
 import { isStaff as checkStaff, canWriteExams } from '../utils/roles';
 
 const QUESTION_TYPES = [
@@ -37,6 +38,8 @@ export default function ExamsPage() {
   const [essays, setEssays] = useState([]);
   const [meta, setMeta] = useState({ classes: [], subjects: [], tracks: [] });
   const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState('');
+  const questionsPg = usePagination(questions, 10);
 
   // Access code modal for students
   const [accessPromptExam, setAccessPromptExam] = useState(null);
@@ -164,6 +167,7 @@ export default function ExamsPage() {
   };
 
   const pickRandomQuestions = async () => {
+    setBusyAction('random');
     try {
       const res = await api.post('/exams/questions/random', {
         subject_id: builder.subject_id,
@@ -179,10 +183,13 @@ export default function ExamsPage() {
       );
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
   const handlePublishExam = async () => {
+    setBusyAction('publish');
     try {
       await api.post('/exams', builder);
       showToast(lang === 'km' ? 'បានបង្កើត និងផ្សព្វផ្សាយវិញ្ញាសាប្រឡងជោគជ័យ!' : 'Exam published successfully!', 'success');
@@ -191,6 +198,8 @@ export default function ExamsPage() {
       loadAll();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
@@ -199,17 +208,21 @@ export default function ExamsPage() {
     if (!file) return;
     const fd = new FormData();
     fd.append('file', file);
+    setBusyAction('qImage');
     try {
       const res = await api.upload('/exams/questions/upload-image', fd);
       setNewQ((q) => ({ ...q, image_url: res.image_url }));
       showToast('Image uploaded!', 'success');
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
   const handleCreateQuestion = async (e) => {
     e.preventDefault();
+    setBusyAction('newQ');
     try {
       const payload = {
         ...newQ,
@@ -223,6 +236,8 @@ export default function ExamsPage() {
       loadAll();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
@@ -230,25 +245,32 @@ export default function ExamsPage() {
     if (!file) return;
     const fd = new FormData();
     fd.append('file', file);
+    setBusyAction('preview');
     try {
       const res = await api.upload('/exams/questions/import-preview', fd);
       setImportPreview(res);
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
   const handlePreviewText = async () => {
+    setBusyAction('preview');
     try {
       const res = await api.post('/exams/questions/import-preview', { text: pasteText });
       setImportPreview(res);
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
   const handleCommitImport = async () => {
     if (!importPreview) return;
+    setBusyAction('commitImport');
     try {
       const res = await api.post('/exams/questions/import-commit', {
         subject_id: importSubjectId,
@@ -265,11 +287,14 @@ export default function ExamsPage() {
       loadAll();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
   const handleGradeEssay = async (es) => {
     const val = essayGrades[es.answer_id] || {};
+    setBusyAction(`essay-${es.answer_id}`);
     try {
       await api.post(`/exams/grading/${es.answer_id}`, {
         manual_points: Number(val.points ?? es.manual_points ?? 0),
@@ -279,6 +304,8 @@ export default function ExamsPage() {
       loadAll();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
@@ -287,11 +314,14 @@ export default function ExamsPage() {
       .filter((st) => paperScores[st.id] !== undefined && paperScores[st.id] !== '')
       .map((st) => ({ student_id: st.id, score: Number(paperScores[st.id]) }));
     if (!entries.length) return;
+    setBusyAction('paper');
     try {
       await api.post(`/exams/${paperExamId}/paper-scores`, { entries, max_score: 100 });
       showToast(lang === 'km' ? 'បានបញ្ចូលពិន្ទុប្រឡងក្រដាសជោគជ័យ!' : 'Paper exam scores saved into reports!', 'success');
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
     }
   };
 
@@ -521,9 +551,9 @@ export default function ExamsPage() {
                   <label className="text-xs font-bold">{lang === 'km' ? 'ចំនួន' : 'Count'}</label>
                   <input type="number" min="1" max="50" className="input-field mt-1" value={randomFilter.count} onChange={(e) => setRandomFilter({ ...randomFilter, count: Number(e.target.value) })} />
                 </div>
-                <button type="button" onClick={pickRandomQuestions} className="btn-accent">
-                  <Shuffle className="w-4 h-4" />
-                  <span>{lang === 'km' ? 'ជ្រើសដោយចៃដន្យ' : 'Random Pick'}</span>
+                <button type="button" onClick={pickRandomQuestions} disabled={busyAction === 'random'} className="btn-accent">
+                  {busyAction === 'random' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shuffle className="w-4 h-4" />}
+                  <span>{busyAction === 'random' ? t('loading') : (lang === 'km' ? 'ជ្រើសដោយចៃដន្យ' : 'Random Pick')}</span>
                 </button>
                 <button type="button" onClick={() => setTab('import')} className="btn-secondary">
                   <Upload className="w-4 h-4" />
@@ -642,9 +672,9 @@ export default function ExamsPage() {
               <p className="text-slate-600 dark:text-slate-400">
                 {builder.title_kh || builder.title_en} • {num(builder.question_ids.length)} questions • {num(builder.duration_minutes)} min
               </p>
-              <button onClick={handlePublishExam} className="btn-primary text-lg px-8 py-3.5">
-                <CheckCircle2 className="w-5 h-5" />
-                <span>{lang === 'km' ? 'ផ្សព្វផ្សាយវិញ្ញាសាឥឡូវ' : 'Publish Exam Now'}</span>
+              <button onClick={handlePublishExam} disabled={busyAction === 'publish'} className="btn-primary text-lg px-8 py-3.5">
+                {busyAction === 'publish' ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
+                <span>{busyAction === 'publish' ? t('loading') : (lang === 'km' ? 'ផ្សព្វផ្សាយវិញ្ញាសាឥឡូវ' : 'Publish Exam Now')}</span>
               </button>
             </div>
           )}
@@ -702,9 +732,9 @@ export default function ExamsPage() {
 
               {newQ.question_type === 'image_question' && (
                 <div className="flex items-center gap-3">
-                  <button type="button" onClick={() => qImageRef.current?.click()} className="btn-secondary">
-                    <Upload className="w-4 h-4" />
-                    <span>{lang === 'km' ? 'ផ្ទុកឡើងរូបភាពសំណួរ' : 'Upload Question Image'}</span>
+                  <button type="button" onClick={() => qImageRef.current?.click()} disabled={busyAction === 'qImage'} className="btn-secondary">
+                    {busyAction === 'qImage' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                    <span>{busyAction === 'qImage' ? t('loading') : (lang === 'km' ? 'ផ្ទុកឡើងរូបភាពសំណួរ' : 'Upload Question Image')}</span>
                   </button>
                   <input ref={qImageRef} type="file" accept="image/*" hidden onChange={handleUploadQImage} />
                   {newQ.image_url && <img src={newQ.image_url} alt="Preview" className="h-16 rounded-lg border" />}
@@ -750,14 +780,17 @@ export default function ExamsPage() {
               )}
 
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowNewQ(false)} className="btn-secondary">{t('cancel')}</button>
-                <button type="submit" className="btn-primary">{t('save')}</button>
+                <button type="button" onClick={() => setShowNewQ(false)} disabled={busyAction === 'newQ'} className="btn-secondary">{t('cancel')}</button>
+                <button type="submit" disabled={busyAction === 'newQ'} className="btn-primary">
+                  {busyAction === 'newQ' && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>{busyAction === 'newQ' ? t('loading') : t('save')}</span>
+                </button>
               </div>
             </form>
           )}
 
           <div className="space-y-3">
-            {questions.map((q) => (
+            {questionsPg.pageItems.map((q) => (
               <div key={q.id} className="card p-4 space-y-2">
                 <div className="flex flex-wrap gap-2">
                   <Badge tone="primary">{pick(q, 'subject_kh', 'subject_en')}</Badge>
@@ -779,6 +812,18 @@ export default function ExamsPage() {
                 )}
               </div>
             ))}
+            {questionsPg.totalItems > 10 && (
+              <div className="card overflow-hidden">
+                <Pagination
+                  page={questionsPg.page}
+                  totalPages={questionsPg.totalPages}
+                  totalItems={questionsPg.totalItems}
+                  pageSize={questionsPg.pageSize}
+                  onPageChange={questionsPg.setPage}
+                  onPageSizeChange={questionsPg.setPageSize}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -853,9 +898,9 @@ export default function ExamsPage() {
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
               />
-              <button onClick={handlePreviewText} className="btn-primary">
-                <Eye className="w-4 h-4" />
-                <span>{lang === 'km' ? 'ពិនិត្យមើលសំណួរជាមុន (Preview)' : 'Parse & Preview Questions'}</span>
+              <button onClick={handlePreviewText} disabled={busyAction === 'preview'} className="btn-primary">
+                {busyAction === 'preview' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />}
+                <span>{busyAction === 'preview' ? t('loading') : (lang === 'km' ? 'ពិនិត្យមើលសំណួរជាមុន (Preview)' : 'Parse & Preview Questions')}</span>
               </button>
             </div>
           </div>
@@ -870,10 +915,10 @@ export default function ExamsPage() {
                 </div>
                 <button
                   onClick={handleCommitImport}
-                  disabled={importPreview.valid_count === 0}
+                  disabled={importPreview.valid_count === 0 || busyAction === 'commitImport'}
                   className="btn-primary"
                 >
-                  <CheckCircle2 className="w-5 h-5" />
+                  {busyAction === 'commitImport' ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
                   <span>
                     {lang === 'km'
                       ? `រក្សាទុកសំណួរត្រឹមត្រូវ (${num(importPreview.valid_count)})`
@@ -976,9 +1021,9 @@ export default function ExamsPage() {
                         onChange={(e) => setEssayGrades({ ...essayGrades, [es.answer_id]: { ...draft, feedback: e.target.value } })}
                       />
                     </div>
-                    <button onClick={() => handleGradeEssay(es)} className="btn-primary">
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{t('save')}</span>
+                    <button onClick={() => handleGradeEssay(es)} disabled={busyAction === `essay-${es.answer_id}`} className="btn-primary">
+                      {busyAction === `essay-${es.answer_id}` ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                      <span>{busyAction === `essay-${es.answer_id}` ? t('loading') : t('save')}</span>
                     </button>
                   </div>
                 </div>
@@ -1012,9 +1057,9 @@ export default function ExamsPage() {
                 {meta.classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </div>
-            <button onClick={handleSavePaperScores} className="btn-primary">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{t('saveScores')}</span>
+            <button onClick={handleSavePaperScores} disabled={busyAction === 'paper'} className="btn-primary">
+              {busyAction === 'paper' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>{busyAction === 'paper' ? t('loading') : t('saveScores')}</span>
             </button>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800">

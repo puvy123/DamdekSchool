@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  GraduationCap, Plus, CalendarOff, Check, X, Clock, Search, ChevronDown, ChevronUp, Trash2, School, BookOpen, Crown,
+  GraduationCap, Plus, CalendarOff, Check, X, Clock, Search, ChevronDown, ChevronUp, Trash2, School, BookOpen, Crown, Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { PageSkeleton, Badge, useToast, ConfirmModal } from '../components/UI';
+import Pagination, { usePagination } from '../components/Pagination';
 
 export default function TeachersPage() {
   const { user } = useAuth();
@@ -27,6 +28,7 @@ export default function TeachersPage() {
   const [removeTarget, setRemoveTarget] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showLeave, setShowLeave] = useState(false);
+  const [busyAction, setBusyAction] = useState('');
   const [teacherForm, setTeacherForm] = useState({
     teacher_code: '', name_kh: '', name_en: '', gender: 'F', phone: '', track_id: '', subject_ids: [],
   });
@@ -60,37 +62,42 @@ export default function TeachersPage() {
       return true;
     });
   }, [data, search, deptFilter, roleFilter]);
+  const teachersPg = usePagination(teachers, 10);
 
   const assign = async (tc) => {
     if (!assignForm.class_id || !assignForm.subject_id) return;
+    setBusyAction(`assign-${tc.id}`);
     try {
       await api.post('/teachers/assignments', { teacher_id: tc.id, ...assignForm });
       showToast(L('Teaching assignment saved!', 'បានរក្សាទុកការចាត់តាំងបង្រៀន!'), 'success');
       setAssignForm({ class_id: '', subject_id: '' });
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   const removeAssignment = async () => {
     if (!removeTarget) return;
+    setBusyAction('remove');
     try {
       await api.del(`/teachers/assignments/${removeTarget.id}`);
       showToast(L('Assignment removed', 'បានលុបការចាត់តាំង'), 'success');
       setRemoveTarget(null);
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   const setHomeroom = async (classId, teacherId) => {
+    setBusyAction(`homeroom-${teacherId}`);
     try {
       await api.patch('/teachers/homeroom', { class_id: classId, teacher_id: teacherId });
       showToast(L('Homeroom teacher updated!', 'បានកែប្រែគ្រូបន្ទុកថ្នាក់!'), 'success');
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   const addTeacher = async (e) => {
     e.preventDefault();
+    setBusyAction('add');
     try {
       await api.post('/teachers', {
         ...teacherForm,
@@ -101,25 +108,27 @@ export default function TeachersPage() {
       showToast(L('Teacher added!', 'បានបន្ថែមគ្រូបង្រៀនថ្មី!'), 'success');
       setShowAdd(false);
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   const requestLeave = async (e) => {
     e.preventDefault();
+    setBusyAction('leave');
     try {
       await api.post('/teachers/leaves', leaveForm);
       showToast(L('Leave request submitted!', 'បានផ្ញើសំណើសុំច្បាប់!'), 'success');
       setShowLeave(false);
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   const reviewLeave = async (id, status) => {
+    setBusyAction(`review-${id}-${status}`);
     try {
       await api.patch(`/teachers/leaves/${id}`, { status });
       showToast(L(`Leave ${status}!`, 'បានធ្វើបច្ចុប្បន្នភាពសំណើសុំច្បាប់!'), 'success');
       load();
-    } catch (err) { showToast(err.message, 'error'); }
+    } catch (err) { showToast(err.message, 'error'); } finally { setBusyAction(''); }
   };
 
   if (loading || !data) return <PageSkeleton />;
@@ -173,7 +182,7 @@ export default function TeachersPage() {
 
       {/* Teacher list */}
       <div className="space-y-3">
-        {teachers.map((tc) => {
+        {teachersPg.pageItems.map((tc) => {
           const open = expanded === tc.id;
           const hoursPct = Math.min(100, Math.round((tc.assigned_hours / (tc.max_hours_per_week || 20)) * 100));
           const deptClasses = data.classes.filter((c) => c.dept_code === tc.dept_code);
@@ -263,14 +272,19 @@ export default function TeachersPage() {
                           {(classSubjects.length ? classSubjects : offeredSubjects).map((s) => <option key={s.id} value={s.id}>{pick(s, 'name_kh', 'name_en')}</option>)}
                         </select>
                       </div>
-                      <button onClick={() => assign(tc)} className="btn-primary">
-                        <Plus className="w-4 h-4" />
-                        <span>{L('Assign teaching', 'ចាត់តាំងបង្រៀន')}</span>
+                      <button onClick={() => assign(tc)} disabled={busyAction === `assign-${tc.id}`} className="btn-primary">
+                        {busyAction === `assign-${tc.id}` ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                        <span>{busyAction === `assign-${tc.id}` ? t('loading') : L('Assign teaching', 'ចាត់តាំងបង្រៀន')}</span>
                       </button>
                       <div className="ml-auto">
                         <label className="text-xs font-bold">{L('Make homeroom teacher of', 'តែងតាំងជាគ្រូបន្ទុកថ្នាក់')}</label>
-                        <select className="input-field mt-1 w-40" value="" onChange={(e) => e.target.value && setHomeroom(Number(e.target.value), tc.id)}>
-                          <option value="">--</option>
+                        <select
+                          className="input-field mt-1 w-40"
+                          disabled={busyAction === `homeroom-${tc.id}`}
+                          value=""
+                          onChange={(e) => e.target.value && setHomeroom(Number(e.target.value), tc.id)}
+                        >
+                          <option value="">{busyAction === `homeroom-${tc.id}` ? t('loading') : '--'}</option>
                           {deptClasses.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                         </select>
                       </div>
@@ -282,6 +296,18 @@ export default function TeachersPage() {
           );
         })}
         {!teachers.length && <div className="card p-8 text-center text-slate-500">{t('noData')}</div>}
+        {teachersPg.totalItems > 10 && (
+          <div className="card overflow-hidden">
+            <Pagination
+              page={teachersPg.page}
+              totalPages={teachersPg.totalPages}
+              totalItems={teachersPg.totalItems}
+              pageSize={teachersPg.pageSize}
+              onPageChange={teachersPg.setPage}
+              onPageSizeChange={teachersPg.setPageSize}
+            />
+          </div>
+        )}
       </div>
 
       {/* Leave requests */}
@@ -302,11 +328,21 @@ export default function TeachersPage() {
                 <Badge tone={lv.status === 'approved' ? 'success' : lv.status === 'rejected' ? 'danger' : 'warning'}>{lv.status}</Badge>
                 {canManage && lv.status === 'pending' && (
                   <>
-                    <button onClick={() => reviewLeave(lv.id, 'approved')} className="btn-primary min-h-[38px] px-3 py-1.5 text-xs bg-[#16A34A] hover:bg-green-700">
-                      <Check className="w-4 h-4" /><span>{t('approve')}</span>
+                    <button
+                      onClick={() => reviewLeave(lv.id, 'approved')}
+                      disabled={busyAction.startsWith(`review-${lv.id}-`)}
+                      className="btn-primary min-h-[38px] px-3 py-1.5 text-xs bg-[#16A34A] hover:bg-green-700"
+                    >
+                      {busyAction === `review-${lv.id}-approved` ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                      <span>{t('approve')}</span>
                     </button>
-                    <button onClick={() => reviewLeave(lv.id, 'rejected')} className="btn-danger min-h-[38px] px-3 py-1.5 text-xs">
-                      <X className="w-4 h-4" /><span>{t('reject')}</span>
+                    <button
+                      onClick={() => reviewLeave(lv.id, 'rejected')}
+                      disabled={busyAction.startsWith(`review-${lv.id}-`)}
+                      className="btn-danger min-h-[38px] px-3 py-1.5 text-xs"
+                    >
+                      {busyAction === `review-${lv.id}-rejected` ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
+                      <span>{t('reject')}</span>
                     </button>
                   </>
                 )}
@@ -349,8 +385,11 @@ export default function TeachersPage() {
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary">{t('cancel')}</button>
-              <button type="submit" className="btn-primary">{t('save')}</button>
+              <button type="button" onClick={() => setShowAdd(false)} disabled={busyAction === 'add'} className="btn-secondary">{t('cancel')}</button>
+              <button type="submit" disabled={busyAction === 'add'} className="btn-primary">
+                {busyAction === 'add' && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{busyAction === 'add' ? t('loading') : t('save')}</span>
+              </button>
             </div>
           </form>
         </div>
@@ -372,15 +411,18 @@ export default function TeachersPage() {
             </div>
             <textarea className="input-field min-h-[80px]" placeholder="Reason / មូលហេតុ..." value={leaveForm.reason} onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })} required />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setShowLeave(false)} className="btn-secondary">{t('cancel')}</button>
-              <button type="submit" className="btn-primary">{t('save')}</button>
+              <button type="button" onClick={() => setShowLeave(false)} disabled={busyAction === 'leave'} className="btn-secondary">{t('cancel')}</button>
+              <button type="submit" disabled={busyAction === 'leave'} className="btn-primary">
+                {busyAction === 'leave' && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{busyAction === 'leave' ? t('loading') : t('save')}</span>
+              </button>
             </div>
           </form>
         </div>
       )}
 
       <ConfirmModal
-        open={Boolean(removeTarget)} danger
+        open={Boolean(removeTarget)} danger loading={busyAction === 'remove'}
         title={t('delete')}
         message={removeTarget ? `${removeTarget.class_name} • ${removeTarget.subject_en}` : ''}
         confirmLabel={t('delete')} cancelLabel={t('cancel')}

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Wallet, QrCode, Bell, Receipt, CheckCircle2, Printer } from 'lucide-react';
+import { Wallet, QrCode, Bell, Receipt, CheckCircle2, Printer, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
 import { PageSkeleton, StatCard, Badge, useToast } from '../components/UI';
+import Pagination, { usePagination } from '../components/Pagination';
 
 const METHODS = [
   { id: 'khqr', label: 'KHQR (Bakong)', desc: 'Scan with any Cambodian banking app' },
@@ -25,6 +26,9 @@ export default function FeesPage() {
   const [payModalFee, setPayModalFee] = useState(null);
   const [payMethod, setPayMethod] = useState('khqr');
   const [receiptFee, setReceiptFee] = useState(null);
+  const [paying, setPaying] = useState(false);
+  const [remindingId, setRemindingId] = useState(null);
+  const feesPg = usePagination(fees, 15);
 
   const loadFees = async () => {
     setLoading(true);
@@ -46,6 +50,7 @@ export default function FeesPage() {
 
   const handlePay = async () => {
     if (!payModalFee) return;
+    setPaying(true);
     try {
       const res = await api.post(`/fees/${payModalFee.id}/pay`, { payment_method: payMethod });
       showToast(
@@ -59,16 +64,21 @@ export default function FeesPage() {
       loadFees();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setPaying(false);
     }
   };
 
   const handleRemind = async (feeId) => {
+    setRemindingId(feeId);
     try {
       await api.post(`/fees/${feeId}/remind`, {});
       showToast(lang === 'km' ? 'បានផ្ញើសាររំលឹកតាម Telegram & SMS!' : 'Reminder sent via Telegram & SMS!', 'success');
       loadFees();
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      setRemindingId(null);
     }
   };
 
@@ -98,19 +108,20 @@ export default function FeesPage() {
         </div>
       )}
 
-      <div className="card overflow-x-auto">
-        <table className="w-full text-left border-collapse text-sm">
-          <thead>
-            <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
-              <th className="p-3.5 font-bold">{t('navStudents')}</th>
-              <th className="p-3.5 font-bold">{lang === 'km' ? 'បរិយាយ' : 'Fee Description'}</th>
-              <th className="p-3.5 font-bold text-center">{lang === 'km' ? 'ទឹកប្រាក់' : 'Amount'}</th>
-              <th className="p-3.5 font-bold text-center">Status</th>
-              <th className="p-3.5 font-bold text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {fees.map((f) => (
+      <div className="card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+                <th className="p-3.5 font-bold">{t('navStudents')}</th>
+                <th className="p-3.5 font-bold">{lang === 'km' ? 'បរិយាយ' : 'Fee Description'}</th>
+                <th className="p-3.5 font-bold text-center">{lang === 'km' ? 'ទឹកប្រាក់' : 'Amount'}</th>
+                <th className="p-3.5 font-bold text-center">Status</th>
+                <th className="p-3.5 font-bold text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {feesPg.pageItems.map((f) => (
               <tr key={f.id}>
                 <td className="p-3.5">
                   <div className="font-bold">{f.student_kh}</div>
@@ -143,17 +154,26 @@ export default function FeesPage() {
                       </button>
                     )}
                     {isAdmin && f.status !== 'paid' && (
-                      <button onClick={() => handleRemind(f.id)} className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs">
-                        <Bell className="w-4 h-4 text-[#EA580C]" />
-                        <span>{t('sendReminder')}</span>
+                      <button onClick={() => handleRemind(f.id)} disabled={remindingId === f.id} className="btn-secondary min-h-[38px] px-3 py-1.5 text-xs">
+                        {remindingId === f.id ? <Loader2 className="w-4 h-4 animate-spin text-[#EA580C]" /> : <Bell className="w-4 h-4 text-[#EA580C]" />}
+                        <span>{remindingId === f.id ? t('loading') : t('sendReminder')}</span>
                       </button>
                     )}
                   </div>
                 </td>
               </tr>
             ))}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
+        <Pagination
+          page={feesPg.page}
+          totalPages={feesPg.totalPages}
+          totalItems={feesPg.totalItems}
+          pageSize={feesPg.pageSize}
+          onPageChange={feesPg.setPage}
+          onPageSizeChange={feesPg.setPageSize}
+        />
       </div>
 
       {/* KHQR / ABA / Wing Checkout Placeholder Modal */}
@@ -195,8 +215,11 @@ export default function FeesPage() {
               </div>
             )}
             <div className="flex justify-end gap-2 pt-2">
-              <button onClick={() => setPayModalFee(null)} className="btn-secondary">{t('cancel')}</button>
-              <button onClick={handlePay} className="btn-primary">{t('confirm')}</button>
+              <button onClick={() => setPayModalFee(null)} disabled={paying} className="btn-secondary">{t('cancel')}</button>
+              <button onClick={handlePay} disabled={paying} className="btn-primary">
+                {paying && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{paying ? t('loading') : t('confirm')}</span>
+              </button>
             </div>
           </div>
         </div>

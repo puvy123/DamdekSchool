@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  CheckSquare, Check, X, Clock, FileCheck, Send, BarChart2, CalendarDays,
+  CheckSquare, Check, X, Clock, FileCheck, Send, BarChart2, CalendarDays, Loader2,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useI18n } from '../i18n';
 import { useOffline } from '../context/OfflineContext';
 import { PageSkeleton, Badge, useToast } from '../components/UI';
+import Pagination, { usePagination } from '../components/Pagination';
 
 export default function AttendancePage() {
   const { lang, t, num } = useI18n();
@@ -120,6 +121,8 @@ export default function AttendancePage() {
     },
     { present: 0, absent: 0, late: 0, permission: 0 }
   );
+  const dailyPg = usePagination(records, 20);
+  const reportPg = usePagination(report?.by_student || [], 15);
 
   return (
     <div className="space-y-5 pb-20">
@@ -209,7 +212,7 @@ export default function AttendancePage() {
 
           {/* Mobile-First One-Tap Student Attendance Cards */}
           <div className="space-y-3">
-            {records.map((rec, idx) => (
+            {dailyPg.pageItems.map((rec, idx) => (
               <div
                 key={rec.student_id}
                 className={`card p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 transition-colors ${
@@ -221,7 +224,7 @@ export default function AttendancePage() {
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="text-sm font-bold text-slate-400 w-6">{num(idx + 1)}</span>
+                  <span className="text-sm font-bold text-slate-400 w-6">{num(dailyPg.startIndex + idx + 1)}</span>
                   <div className="w-11 h-11 rounded-full bg-[#1E3A8A] text-white font-bold flex items-center justify-center shrink-0">
                     {rec.name_en[0]}
                   </div>
@@ -287,6 +290,18 @@ export default function AttendancePage() {
                 </div>
               </div>
             ))}
+            {dailyPg.totalItems > 10 && (
+              <div className="card overflow-hidden">
+                <Pagination
+                  page={dailyPg.page}
+                  totalPages={dailyPg.totalPages}
+                  totalItems={dailyPg.totalItems}
+                  pageSize={dailyPg.pageSize}
+                  onPageChange={dailyPg.setPage}
+                  onPageSizeChange={dailyPg.setPageSize}
+                />
+              </div>
+            )}
           </div>
 
           {/* Sticky Bottom Save & Notify Parents Button */}
@@ -298,7 +313,7 @@ export default function AttendancePage() {
                   disabled={saving}
                   className="btn-primary w-full py-4 text-lg shadow-xl border-2 border-white/20"
                 >
-                  <Send className="w-5 h-5 text-[#F59E0B]" />
+                  {saving ? <Loader2 className="w-5 h-5 animate-spin text-[#F59E0B]" /> : <Send className="w-5 h-5 text-[#F59E0B]" />}
                   <span>
                     {saving ? t('loading') : t('saveAndNotify')}
                     {counts.absent > 0 ? ` (${num(counts.absent)} ${t('absent')})` : ''}
@@ -311,39 +326,49 @@ export default function AttendancePage() {
       ) : (
         /* Attendance Reports Tab */
         <div className="space-y-6">
-          <div className="card p-5 overflow-x-auto">
-            <h2 className="text-lg font-bold mb-3">
+          <div className="card overflow-hidden">
+            <h2 className="text-lg font-bold p-5 pb-3">
               {lang === 'km' ? 'របាយការណ៍ប្រចាំខែតាមសិស្ស' : 'Monthly Report by Student'} ({report?.month})
             </h2>
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800 text-sm">
-                  <th className="p-3 font-bold">{t('studentCode')}</th>
-                  <th className="p-3 font-bold">{t('khmerName')}</th>
-                  <th className="p-3 font-bold text-center text-[#16A34A]">{t('present')}</th>
-                  <th className="p-3 font-bold text-center text-[#DC2626]">{t('absent')}</th>
-                  <th className="p-3 font-bold text-center text-[#EA580C]">{t('late')}</th>
-                  <th className="p-3 font-bold text-center text-[#1E3A8A]">{t('permission')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {(report?.by_student || []).map((st) => (
-                  <tr key={st.id}>
-                    <td className="p-3 font-mono text-sm">{st.student_code}</td>
-                    <td className="p-3">
-                      <span className="font-bold">{st.name_kh}</span>{' '}
-                      <span className="text-sm text-slate-500">({st.name_en})</span>
-                    </td>
-                    <td className="p-3 text-center font-bold text-[#16A34A]">{num(st.present)}</td>
-                    <td className="p-3 text-center">
-                      <Badge tone={st.absent > 0 ? 'danger' : 'slate'}>{num(st.absent)}</Badge>
-                    </td>
-                    <td className="p-3 text-center font-bold text-[#EA580C]">{num(st.late)}</td>
-                    <td className="p-3 text-center font-bold text-[#1E3A8A]">{num(st.permission)}</td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800 text-sm">
+                    <th className="p-3 font-bold">{t('studentCode')}</th>
+                    <th className="p-3 font-bold">{t('khmerName')}</th>
+                    <th className="p-3 font-bold text-center text-[#16A34A]">{t('present')}</th>
+                    <th className="p-3 font-bold text-center text-[#DC2626]">{t('absent')}</th>
+                    <th className="p-3 font-bold text-center text-[#EA580C]">{t('late')}</th>
+                    <th className="p-3 font-bold text-center text-[#1E3A8A]">{t('permission')}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {reportPg.pageItems.map((st) => (
+                    <tr key={st.id}>
+                      <td className="p-3 font-mono text-sm">{st.student_code}</td>
+                      <td className="p-3">
+                        <span className="font-bold">{st.name_kh}</span>{' '}
+                        <span className="text-sm text-slate-500">({st.name_en})</span>
+                      </td>
+                      <td className="p-3 text-center font-bold text-[#16A34A]">{num(st.present)}</td>
+                      <td className="p-3 text-center">
+                        <Badge tone={st.absent > 0 ? 'danger' : 'slate'}>{num(st.absent)}</Badge>
+                      </td>
+                      <td className="p-3 text-center font-bold text-[#EA580C]">{num(st.late)}</td>
+                      <td className="p-3 text-center font-bold text-[#1E3A8A]">{num(st.permission)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={reportPg.page}
+              totalPages={reportPg.totalPages}
+              totalItems={reportPg.totalItems}
+              pageSize={reportPg.pageSize}
+              onPageChange={reportPg.setPage}
+              onPageSizeChange={reportPg.setPageSize}
+            />
           </div>
         </div>
       )}

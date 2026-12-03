@@ -3,10 +3,16 @@ const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const XLSX = require('xlsx');
-const { query } = require('../db');
+const { query, withTransaction } = require('../db');
 const { authenticate, authorize } = require('../middleware/auth');
 const { withScope } = require('../services/access');
+const {
+  createSpreadsheetUpload,
+  pickField,
+  readSpreadsheetRows,
+  sendWorkbook,
+  normalizeDateValue,
+} = require('../services/spreadsheet');
 
 const router = express.Router();
 
@@ -21,7 +27,7 @@ const storage = multer.diskStorage({
   },
 });
 const upload = multer({ storage, limits: { fileSize: 10 * 1024 * 1024 } });
-const memoryUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+const memoryUpload = createSpreadsheetUpload();
 
 // GET /api/students
 router.get('/', authenticate, withScope, async (req, res) => {
@@ -88,14 +94,7 @@ router.get('/export/excel', authenticate, authorize('admin', 'academic_director'
        ORDER BY s.student_code ASC`
     );
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(result.rows);
-    XLSX.utils.book_append_sheet(wb, ws, 'Students');
-    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    res.setHeader('Content-Disposition', 'attachment; filename="sala-smart-students.xlsx"');
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.send(buf);
+    sendWorkbook(res, 'sala-smart-students.xlsx', [{ name: 'Students', rows: result.rows }]);
   } catch (err) {
     console.error('[Students] excel export error:', err);
     res.status(500).json({ error: 'Failed to export Excel' });
@@ -106,99 +105,188 @@ router.get('/export/excel', authenticate, authorize('admin', 'academic_director'
 router.get('/template/excel', authenticate, (req, res) => {
   const sample = [
     {
-      student_code: 'ST2026099',
+      student_code: 'ST7A99',
       name_kh: 'សុខ ចាន់ណា',
       name_en: 'Sok Channa',
       gender: 'F',
-      dob: '2009-05-15',
-      grade_level: 11,
-      class_name: '11A',
-      track_code: 'SOCIAL',
+      dob: '2013-05-15',
+      class_name: '7A',
       parent_name: 'Mr. Sok',
       parent_phone: '012999888',
-      address: 'Phnom Penh',
+      address: 'Damdeak, Sot Nikum, Siem Reap',
+    },
+    {
+      student_code: 'ST11D99',
+      name_kh: 'ចាន់ វិចិត្រ',
+      name_en: 'Chan Vichet',
+      gender: 'M',
+      dob: '2009-08-22',
+      class_name: '11D',
+      parent_name: 'Mrs. Chan',
+      parent_phone: '012888777',
+      address: 'Damdeak, Sot Nikum, Siem Reap',
     },
   ];
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(sample);
-  XLSX.utils.book_append_sheet(wb, ws, 'Template');
-  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-  res.setHeader('Content-Disposition', 'attachment; filename="students-import-template.xlsx"');
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.send(buf);
+  sendWorkbook(res, 'students-import-template.xlsx', [{ name: 'Template', rows: sample }]);
 });
 
-// POST /api/students/import — import students from Excel (.xlsx / .csv)
+function parseStudentRows(rows, classes, tracks) {
+  const classMap = new Map(classes.map((c) => [c.name.toUpperCase(), c]));
+  const trackById = new Map(tracks.map((t) => [t.id, t]));
+  const defaultClass = classMap.get('7A') || classes[0] || null;
+
+  return rows.map((r, idx) => {
+    const errors = [];
+    const code = String(pickField(r, ['student_code', 'Student Code', 'code', 'អត្តលេខ']) || '').trim();
+    const rawKh = String(pickField(r, ['name_kh', 'Khmer Name', 'ឈ្មោះភាសាខ្មែរ']) || '').trim();
+    const rawEn = String(pickField(r, ['name_en', 'English Name', 'ឈ្មោះភាសាអង់គ្លេស']) || '').trim();
+    const nameKh = rawKh || rawEn;
+    const nameEn = rawEn || rawKh;
+
+    if (!code) errors.push('Missing student_code');
+    if (!nameEn) errors.push('Missing student name');
+
+    const rawClass = String(pickField(r, ['class_name', 'Class', 'ថ្នាក់']) || '').trim().toUpperCase();
+    const cls = rawClass ? classMap.get(rawClass) : defaultClass;
+    if (rawClass && !cls) {
+      errors.push(`Unknown class "${rawClass}" (use 7A-12E)`);
+    }
+    const trk = cls ? trackById.get(cls.track_id) : tracks[0];
+
+    const rawGender = String(pickField(r, ['gender', 'Gender', 'ភេទ']) || 'M').trim().toUpperCase();
+    const gender = rawGender.startsWith('F') || rawGender.startsWith('ស') ? 'F' : 'M';
+    const dob = normalizeDateValue(pickField(r, ['dob', 'DOB', 'date_of_birth', 'ថ្ងៃខែឆ្នាំកំណើត']), '2010-01-01');
+
+    return {
+      row_number: idx + 2,
+      valid: errors.length === 0,
+      errors,
+      student_code: code,
+      name_kh: nameKh,
+      name_en: nameEn,
+      gender,
+      dob,
+      grade_level: cls ? cls.grade_level : 7,
+      class_id: cls?.id || null,
+      class_name: cls?.name || rawClass || '',
+      track_id: trk?.id || null,
+      track_code: trk?.code || '',
+      parent_name: String(pickField(r, ['parent_name', 'Parent Name']) || '').trim(),
+      parent_phone: String(pickField(r, ['parent_phone', 'Parent Phone']) || '').trim(),
+      address: String(pickField(r, ['address', 'Address', 'អាសយដ្ឋាន']) || 'Damdeak, Siem Reap').trim(),
+    };
+  });
+}
+
+async function upsertParsedStudents(validRows) {
+  const pwHash = await bcrypt.hash('password123', 10);
+  let imported = 0;
+  const errors = [];
+
+  await withTransaction(async (tx) => {
+    for (const r of validRows) {
+      const uRes = await tx.query(
+        `INSERT INTO users (username, password_hash, role, full_name_kh, full_name_en)
+         VALUES ($1,$2,'student',$3,$4)
+         ON CONFLICT (username) DO UPDATE SET full_name_kh = EXCLUDED.full_name_kh, full_name_en = EXCLUDED.full_name_en, is_active = TRUE
+         RETURNING id`,
+        [r.student_code.toLowerCase(), pwHash, r.name_kh, r.name_en]
+      );
+      await tx.query(
+        `INSERT INTO students (
+           user_id, student_code, name_kh, name_en, gender, dob, grade_level,
+           class_id, track_id, parent_name, parent_phone, address, status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'active')
+         ON CONFLICT (student_code) DO UPDATE SET
+           name_kh = EXCLUDED.name_kh,
+           name_en = EXCLUDED.name_en,
+           gender = EXCLUDED.gender,
+           dob = EXCLUDED.dob,
+           grade_level = EXCLUDED.grade_level,
+           class_id = EXCLUDED.class_id,
+           track_id = EXCLUDED.track_id,
+           parent_name = EXCLUDED.parent_name,
+           parent_phone = EXCLUDED.parent_phone,
+           address = EXCLUDED.address,
+           status = 'active'`,
+        [
+          uRes.rows[0].id,
+          r.student_code,
+          r.name_kh,
+          r.name_en,
+          r.gender,
+          r.dob,
+          r.grade_level,
+          r.class_id,
+          r.track_id,
+          r.parent_name,
+          r.parent_phone,
+          r.address,
+        ]
+      );
+      imported++;
+    }
+  });
+
+  return { imported, errors };
+}
+
+// POST /api/students/import-preview — parse & validate Excel/CSV before importing
+router.post('/import-preview', authenticate, authorize('admin'), memoryUpload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please upload an Excel (.xlsx/.xls) or CSV file' });
+    }
+    const rawRows = readSpreadsheetRows(req.file.buffer);
+    const [classesRes, tracksRes] = await Promise.all([query('SELECT * FROM classes'), query('SELECT * FROM tracks')]);
+    const parsed = parseStudentRows(rawRows, classesRes.rows, tracksRes.rows);
+    const validCount = parsed.filter((r) => r.valid).length;
+    res.json({
+      total: parsed.length,
+      valid_count: validCount,
+      error_count: parsed.length - validCount,
+      rows: parsed,
+    });
+  } catch (err) {
+    console.error('[Students] import preview error:', err);
+    res.status(500).json({ error: 'Failed to read spreadsheet file' });
+  }
+});
+
+// POST /api/students/import-commit — commit validated rows from preview
+router.post('/import-commit', authenticate, authorize('admin'), async (req, res) => {
+  try {
+    const incoming = Array.isArray(req.body.rows) ? req.body.rows : [];
+    const [classesRes, tracksRes] = await Promise.all([query('SELECT * FROM classes'), query('SELECT * FROM tracks')]);
+    const revalidated = parseStudentRows(incoming, classesRes.rows, tracksRes.rows);
+    const validRows = revalidated.filter((r) => r.valid);
+    if (!validRows.length) {
+      return res.status(400).json({ error: 'No valid student rows to import' });
+    }
+    const { imported } = await upsertParsedStudents(validRows);
+    res.json({ imported, skipped: revalidated.length - validRows.length, total: revalidated.length });
+  } catch (err) {
+    console.error('[Students] import commit error:', err);
+    res.status(500).json({ error: 'Failed to save imported students' });
+  }
+});
+
+// POST /api/students/import — direct import from Excel (.xlsx / .xls / .csv)
 router.post('/import', authenticate, authorize('admin'), memoryUpload.single('file'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'Please upload an Excel or CSV file' });
     }
-    const wb = XLSX.read(req.file.buffer, { type: 'buffer' });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(sheet);
+    const rawRows = readSpreadsheetRows(req.file.buffer);
+    const [classesRes, tracksRes] = await Promise.all([query('SELECT * FROM classes'), query('SELECT * FROM tracks')]);
+    const parsed = parseStudentRows(rawRows, classesRes.rows, tracksRes.rows);
+    const validRows = parsed.filter((r) => r.valid);
+    const errors = parsed
+      .filter((r) => !r.valid)
+      .map((r) => ({ row: r.row_number, code: r.student_code, message: r.errors.join('; ') }));
 
-    const classesRes = await query('SELECT * FROM classes');
-    const tracksRes = await query('SELECT * FROM tracks');
-    const classMap = new Map(classesRes.rows.map((c) => [c.name.toUpperCase(), c]));
-    const trackMap = new Map(tracksRes.rows.map((t) => [t.code.toUpperCase(), t]));
-    const pwHash = await bcrypt.hash('password123', 10);
-
-    let imported = 0;
-    const errors = [];
-
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const code = String(r.student_code || r['Student Code'] || '').trim();
-      const nameKh = String(r.name_kh || r['Khmer Name'] || r.name_en || '').trim();
-      const nameEn = String(r.name_en || r['English Name'] || nameKh).trim();
-      if (!code || !nameEn) {
-        errors.push({ row: i + 2, message: 'Missing student_code or name' });
-        continue;
-      }
-
-      const cls = classMap.get(String(r.class_name || r.Class || '10A').toUpperCase()) || classesRes.rows[0];
-      const trk = trackMap.get(String(r.track_code || r.Track || '').toUpperCase()) ||
-        tracksRes.rows.find((t) => t.id === cls?.track_id) || tracksRes.rows[0];
-
-      try {
-        const uRes = await query(
-          `INSERT INTO users (username, password_hash, role, full_name_kh, full_name_en)
-           VALUES ($1,$2,'student',$3,$4)
-           ON CONFLICT (username) DO UPDATE SET full_name_kh = EXCLUDED.full_name_kh, full_name_en = EXCLUDED.full_name_en
-           RETURNING id`,
-          [code.toLowerCase(), pwHash, nameKh, nameEn]
-        );
-        await query(
-          `INSERT INTO students (
-             user_id, student_code, name_kh, name_en, gender, dob, grade_level,
-             class_id, track_id, parent_name, parent_phone, address
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-           ON CONFLICT (student_code) DO UPDATE SET
-             name_kh = EXCLUDED.name_kh, name_en = EXCLUDED.name_en,
-             class_id = EXCLUDED.class_id, parent_phone = EXCLUDED.parent_phone`,
-          [
-            uRes.rows[0].id,
-            code,
-            nameKh,
-            nameEn,
-            String(r.gender || r.Gender || 'M').toUpperCase().startsWith('F') ? 'F' : 'M',
-            r.dob || r.DOB || '2009-01-01',
-            Number(r.grade_level || r.Grade || cls?.grade_level || 10),
-            cls?.id || null,
-            trk?.id || null,
-            String(r.parent_name || r['Parent Name'] || ''),
-            String(r.parent_phone || r['Parent Phone'] || ''),
-            String(r.address || r.Address || 'Phnom Penh'),
-          ]
-        );
-        imported++;
-      } catch (e) {
-        errors.push({ row: i + 2, code, message: e.message });
-      }
-    }
-
-    res.json({ imported, total: rows.length, errors });
+    const { imported } = validRows.length ? await upsertParsedStudents(validRows) : { imported: 0 };
+    res.json({ imported, total: parsed.length, errors });
   } catch (err) {
     console.error('[Students] import error:', err);
     res.status(500).json({ error: 'Failed to import file' });

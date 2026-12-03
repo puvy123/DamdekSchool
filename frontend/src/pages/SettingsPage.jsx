@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Settings, Globe, Moon, Hash, Send, Wifi, RefreshCw } from 'lucide-react';
+import { Settings, Globe, Moon, Hash, Send, Wifi, RefreshCw, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useI18n } from '../i18n';
@@ -135,8 +135,8 @@ export default function SettingsPage() {
             onChange={(e) => setChatId(e.target.value)}
           />
           <button onClick={handleTestTelegram} disabled={testing} className="btn-primary shrink-0">
-            <Send className="w-4 h-4" />
-            <span>{t('testTelegram')}</span>
+            {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            <span>{testing ? t('loading') : t('testTelegram')}</span>
           </button>
         </div>
       </div>

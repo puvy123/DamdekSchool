@@ -69,6 +69,8 @@ export const translations = {
     // Students
     addStudent: 'បន្ថែមសិស្សថ្មី',
     importExcel: 'នាំចូលពី Excel',
+    importFile: 'នាំចូលឯកសារ (Excel/CSV)',
+    downloadTemplate: 'ទាញយកគំរូ Excel',
     exportExcel: 'នាំចេញ Excel',
     exportPdf: 'បោះពុម្ព PDF',
     studentCode: 'អត្តលេខ',
@@ -249,6 +251,8 @@ export const translations = {
     // Students
     addStudent: 'Add Student',
     importExcel: 'Import Excel',
+    importFile: 'Import File (Excel/CSV)',
+    downloadTemplate: 'Download Template',
     exportExcel: 'Export Excel',
     exportPdf: 'Print / PDF',
     studentCode: 'Student Code',

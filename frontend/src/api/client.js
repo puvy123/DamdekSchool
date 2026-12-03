@@ -33,44 +33,77 @@ export function getLastActivity() {
   return Number.isFinite(val) ? val : 0;
 }
 
+const listeners = new Set();
+let activeAll = 0;
+let activeMutations = 0;
+
+function notifyActivity() {
+  const snapshot = { pending: activeAll, mutating: activeMutations };
+  listeners.forEach((fn) => fn(snapshot));
+}
+
+export function subscribeApiActivity(listener) {
+  listeners.add(listener);
+  listener({ pending: activeAll, mutating: activeMutations });
+  return () => listeners.delete(listener);
+}
+
 export async function apiRequest(endpoint, options = {}) {
   const token = getToken();
   const isFormData = options.body instanceof FormData;
+  const method = String(options.method || 'GET').toUpperCase();
+  const trackAll = !options.silent;
+  const trackMutation = !options.silent && (method !== 'GET' || Boolean(options.rawResponse));
+
   const headers = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
-  const response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers,
-    body: isFormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
-  });
-
-  if (options.rawResponse) return response;
-
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const lang = localStorage.getItem('salasmart_lang') || 'km';
-    const message =
-      (lang === 'km' && data.error_kh) || data.error || `Request failed (${response.status})`;
-    const error = new Error(message);
-    error.status = response.status;
-    error.code = data.code;
-    error.data = data;
-    throw error;
+  if (trackAll) {
+    activeAll += 1;
+    if (trackMutation) activeMutations += 1;
+    notifyActivity();
   }
-  return data;
+
+  try {
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      headers,
+      body: isFormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
+    });
+
+    if (options.rawResponse) return response;
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const lang = localStorage.getItem('salasmart_lang') || 'km';
+      const message =
+        (lang === 'km' && data.error_kh) || data.error || `Request failed (${response.status})`;
+      const error = new Error(message);
+      error.status = response.status;
+      error.code = data.code;
+      error.data = data;
+      throw error;
+    }
+    return data;
+  } finally {
+    if (trackAll) {
+      activeAll = Math.max(0, activeAll - 1);
+      if (trackMutation) activeMutations = Math.max(0, activeMutations - 1);
+      notifyActivity();
+    }
+  }
 }
 
 export const api = {
-  get: (url) => apiRequest(url, { method: 'GET' }),
-  post: (url, body) => apiRequest(url, { method: 'POST', body }),
-  put: (url, body) => apiRequest(url, { method: 'PUT', body }),
-  patch: (url, body) => apiRequest(url, { method: 'PATCH', body }),
-  del: (url) => apiRequest(url, { method: 'DELETE' }),
-  upload: (url, formData) => apiRequest(url, { method: 'POST', body: formData }),
+  get: (url, opts = {}) => apiRequest(url, { method: 'GET', ...opts }),
+  post: (url, body, opts = {}) => apiRequest(url, { method: 'POST', body, ...opts }),
+  put: (url, body, opts = {}) => apiRequest(url, { method: 'PUT', body, ...opts }),
+  patch: (url, body, opts = {}) => apiRequest(url, { method: 'PATCH', body, ...opts }),
+  del: (url, opts = {}) => apiRequest(url, { method: 'DELETE', ...opts }),
+  upload: (url, formData, opts = {}) => apiRequest(url, { method: 'POST', body: formData, ...opts }),
   download: async (url, filename) => {
     const resp = await apiRequest(url, { method: 'GET', rawResponse: true });
     if (!resp.ok) throw new Error('Download failed');
